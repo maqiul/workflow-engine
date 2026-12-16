@@ -90,20 +90,22 @@ public class MybatisJobRepository implements JobRepository {
     }
 
     @Override
-    public void markRetry(String jobId, String error, long nextDueAt) {
-        mb.inSession(session -> {
-            session.getMapper(WfJobMapper.class)
-                    .markRetry(jobId, error, nextDueAt, System.currentTimeMillis());
-            return null;
-        });
+    public boolean deleteIfOwnedBy(String jobId, String owner) {
+        // 所有权围栏：lock_owner 不匹配则 0 行，被接管后的迟到完成写落空
+        return mb.inSession(session ->
+                session.getMapper(WfJobMapper.class).deleteIfOwnedBy(jobId, owner)) > 0;
     }
 
     @Override
-    public void markFailed(String jobId, String error) {
-        mb.inSession(session -> {
-            session.getMapper(WfJobMapper.class).markFailed(jobId, error, System.currentTimeMillis());
-            return null;
-        });
+    public boolean markRetry(String jobId, String owner, String error, long nextDueAt) {
+        return mb.inSession(session -> session.getMapper(WfJobMapper.class)
+                .markRetry(jobId, owner, error, nextDueAt, System.currentTimeMillis())) > 0;
+    }
+
+    @Override
+    public boolean markFailed(String jobId, String owner, String error) {
+        return mb.inSession(session -> session.getMapper(WfJobMapper.class)
+                .markFailed(jobId, owner, error, System.currentTimeMillis())) > 0;
     }
 
     @Override

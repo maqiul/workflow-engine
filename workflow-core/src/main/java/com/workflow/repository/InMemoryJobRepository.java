@@ -64,8 +64,27 @@ public class InMemoryJobRepository implements JobRepository {
     }
 
     @Override
-    public void markRetry(String jobId, String error, long nextDueAt) {
+    public boolean deleteIfOwnedBy(String jobId, String owner) {
+        // 与 claim 同款 compute 串行：判定归属 + 删除不可分割
+        boolean[] removed = new boolean[1];
         store.computeIfPresent(jobId, (k, j) -> {
+            if (owner == null || !owner.equals(j.getLockOwner())) {
+                return j;   // 归属已失（被接管或已释放），迟到写落空
+            }
+            removed[0] = true;
+            return null;
+        });
+        return removed[0];
+    }
+
+    @Override
+    public boolean markRetry(String jobId, String owner, String error, long nextDueAt) {
+        boolean[] applied = new boolean[1];
+        store.computeIfPresent(jobId, (k, j) -> {
+            if (owner == null || !owner.equals(j.getLockOwner())) {
+                return j;
+            }
+            applied[0] = true;
             j.setState(JobState.READY);
             j.setRetries(j.getRetries() + 1);
             j.setLastError(error);
@@ -76,11 +95,17 @@ public class InMemoryJobRepository implements JobRepository {
             j.reschedule(nextDueAt);
             return j;
         });
+        return applied[0];
     }
 
     @Override
-    public void markFailed(String jobId, String error) {
+    public boolean markFailed(String jobId, String owner, String error) {
+        boolean[] applied = new boolean[1];
         store.computeIfPresent(jobId, (k, j) -> {
+            if (owner == null || !owner.equals(j.getLockOwner())) {
+                return j;
+            }
+            applied[0] = true;
             j.setState(JobState.FAILED);
             j.setRetries(j.getRetries() + 1);
             j.setLastError(error);
@@ -89,6 +114,7 @@ public class InMemoryJobRepository implements JobRepository {
             j.setUpdateTime(System.currentTimeMillis());
             return j;
         });
+        return applied[0];
     }
 
     @Override

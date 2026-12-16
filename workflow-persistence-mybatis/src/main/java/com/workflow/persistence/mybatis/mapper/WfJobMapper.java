@@ -31,13 +31,18 @@ public interface WfJobMapper extends BaseMapper<WfJobEntity> {
 
     @Update("UPDATE wf_job SET state = 'READY', retries = retries + 1, last_error = #{err},"
             + " lock_owner = NULL, lock_expires_at = 0, due_at = #{due}, update_time = #{now}"
-            + " WHERE id = #{id}")
-    int markRetry(@Param("id") String id, @Param("err") String error,
+            + " WHERE id = #{id} AND lock_owner = #{owner}")
+    int markRetry(@Param("id") String id, @Param("owner") String owner, @Param("err") String error,
                   @Param("due") long nextDueAt, @Param("now") long now);
 
     @Update("UPDATE wf_job SET state = 'FAILED', retries = retries + 1, last_error = #{err},"
-            + " lock_owner = NULL, lock_expires_at = 0, update_time = #{now} WHERE id = #{id}")
-    int markFailed(@Param("id") String id, @Param("err") String error, @Param("now") long now);
+            + " lock_owner = NULL, lock_expires_at = 0, update_time = #{now}"
+            + " WHERE id = #{id} AND lock_owner = #{owner}")
+    int markFailed(@Param("id") String id, @Param("owner") String owner,
+                   @Param("err") String error, @Param("now") long now);
+
+    @Delete("DELETE FROM wf_job WHERE id = #{id} AND lock_owner = #{owner}")
+    int deleteIfOwnedBy(@Param("id") String id, @Param("owner") String owner);
 
     @Select("SELECT * FROM wf_job WHERE instance_id = #{iid} ORDER BY due_at")
     List<WfJobEntity> findByInstanceId(@Param("iid") String instanceId);

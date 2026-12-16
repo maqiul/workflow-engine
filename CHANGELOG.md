@@ -2,7 +2,7 @@
 
 自研工作流引擎（workflow-engine）变更日志。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-项目状态：**v3.27.1**
+项目状态：**v3.28.0**
 - v3.15.0 — 进生产底盘加固（① 超时调度重启恢复 ✅ / ② REST 鉴权 ✅ / ③ 集群乐观锁 ✅ / ④ 批量迁移 ✅）
 - v3.16.0 — Flowable BPMN 导入兼容性加固（修硬失败 / 消除会签静默降级 / 未知属性不再静默丢弃）
 - v3.17.0 — 候选组组织架构支持（模型层 `groupIds` / 展开失败即抛出 / 导出往返对称 / 管理员改派通道）
@@ -21,6 +21,35 @@
 - v3.26.2 — V15 `CLOB`→`TEXT`（MySQL 无 CLOB，炸跨库）+ 迁移脚本三库方言守卫
 - v3.27.0 — 边界定时器多节点安全（原子认领触发）+ J15 收编 + 测试探针共用
 - v3.27.1 — 消息/信号触发同款原子认领（`triggerMessageEvent`/`triggerSignalEvent` 返回值只含本次真正删掉的行，多节点双发不再重复上报）
+
+---
+
+## [3.28.0] - 2026-12-16
+
+### 修复
+- **异步作业执行器的完成写加「所有权围栏」**（v3.26.0 租约模型的遗留缺口）：`claim` 是原子的，
+  但收尾三写（成功删除 / `markRetry` / `markFailed`）原来只按 `WHERE id=?` —— worker 执行超过
+  租约、作业被其他节点接管后，它的迟到写照样落在别人的行上：**成功路径会把新持有者正在跑的行删掉**
+  （作业凭空消失，违反 at-least-once），**失败路径会把别人的在途行清锁重排**（放大重复执行 +
+  污染重试计数）。现统一为 `WHERE id=? AND lock_owner=?` 围栏：
+  - 归属只比 **owner 是否仍是自己**，不比租约是否过期 —— 租约到期但无人接管时，原 worker 的
+    收尾依然合法生效（慢不是罪）；一旦被接管（claim 覆写 owner），迟到写全部落空
+  - `JobExecutor` 成功路径改用 `deleteIfOwnedBy`，`markRetry`/`markFailed` 传本节点 id；
+    围栏失守时打 warn 并如实返回 false，不误计数
+  - `delete(jobId)` 保留无条件语义（取消 / 按实例清理本就不问归属）
+  - 复用现有 `lock_owner` 列，**无迁移、无新列**
+- **破坏性变更**（`JobRepository` SPI）：`markRetry(jobId, error, nextDueAt)` →
+  `markRetry(jobId, owner, error, nextDueAt)`、`markFailed(jobId, error)` →
+  `markFailed(jobId, owner, error)`，返回值 `void` → `boolean`（围栏是否命中）；新增
+  `boolean deleteIfOwnedBy(jobId, owner)`。第三方实现须同步改谓词；`JobExecutor` 内部调用已更新。
+  围栏刻意做成**强制而非可选** —— 可选的围栏等于没有围栏。
+
+### 测试
+- `JobRepositoryConsistencyTest` 新增「三套：被接管后原持有者的迟到写全部落空」（InMemory/JPA/MyBatis
+  同断言：接管后 node-A 的删除/重试/死信写均 false，node-B 的行状态/归属/计数原封不动），
+  既有顺序用例织入围栏判定（非持有者写落空、锁释放后需重新领取才能写死信）
+- **变异校验**：摘掉 JPA `deleteIfOwnedBy` 的 owner 谓词 → 两条围栏用例精准红、
+  领取互斥/租约接管等不碰围栏的用例不连坐；还原后 `--rerun-tasks` 全量重跑绿
 
 ---
 

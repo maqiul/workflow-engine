@@ -206,7 +206,11 @@ public class JobExecutor implements AutoCloseable {
     /**
      * 领取并执行单个作业。
      *
-     * @return true 表示本次真的执行了（而不是被别人抢走或已不存在）
+     * <p>所有终态写（删除 / 重试 / 死信）都带<b>所有权围栏</b>：只有作业仍归本节点时
+     * 才生效。若执行超过 {@code leaseMillis} 被其他节点接管，本节点的迟到写会落空，
+     * 不会破坏新持有者的行状态。
+     *
+     * @return true 表示本节点持有并完成了终态写（而不是被别人抢走、已不存在、或收尾时已失守）
      */
     public boolean executeIfClaimed(String jobId) {
         long now = System.currentTimeMillis();
@@ -222,16 +226,20 @@ public class JobExecutor implements AutoCloseable {
             // 没有处理器 = 配置错误，重试也没用 → 直接死信，别无限重试
             String err = "没有为作业类型注册处理器: " + job.getType();
             log.error("[作业] {}", err);
-            jobRepo.markFailed(jobId, err);
+            jobRepo.markFailed(jobId, nodeId, err);
             failedCount.incrementAndGet();
             return false;
         }
         try {
             handler.execute(job);
-            jobRepo.delete(jobId);
-            executedCount.incrementAndGet();
-            log.info("[作业] 执行成功 id={} type={}", jobId, job.getType());
-            return true;
+            if (jobRepo.deleteIfOwnedBy(jobId, nodeId)) {
+                executedCount.incrementAndGet();
+                log.info("[作业] 执行成功 id={} type={}", jobId, job.getType());
+                return true;
+            }
+            // 执行成功但收尾时归属已被夺走（超过租约被接管）—— 新持有者会重跑（幂等）
+            log.warn("[作业] 执行成功但归属已失，终态写落空 id={}（可能已被其他节点接管）", jobId);
+            return false;
         } catch (Exception e) {
             failedCount.incrementAndGet();
             handleFailure(job, e);
@@ -245,13 +253,17 @@ public class JobExecutor implements AutoCloseable {
         if (retries < job.getMaxRetries()) {
             long backoff = backoffFor(retries);
             long nextDue = System.currentTimeMillis() + backoff;
-            jobRepo.markRetry(job.getId(), err, nextDue);
-            log.warn("[作业] 执行失败，退避重试 id={} 第{}次 退避={}ms 原因={}",
-                    job.getId(), retries + 1, backoff, err, e);
-        } else {
-            jobRepo.markFailed(job.getId(), err);
+            if (!jobRepo.markRetry(job.getId(), nodeId, err, nextDue)) {
+                log.warn("[作业] 失败重试时归属已失，退避写落空 id={}（可能已被其他节点接管）", job.getId());
+            } else {
+                log.warn("[作业] 执行失败，退避重试 id={} 第{}次 退避={}ms 原因={}",
+                        job.getId(), retries + 1, backoff, err, e);
+            }
+        } else if (jobRepo.markFailed(job.getId(), nodeId, err)) {
             log.error("[作业] 重试耗尽，转死信 id={} type={} 重试={}次 原因={}",
                     job.getId(), job.getType(), retries, err, e);
+        } else {
+            log.warn("[作业] 死信写落空（归属已失）id={}", job.getId());
         }
     }
 

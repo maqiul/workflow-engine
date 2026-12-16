@@ -94,8 +94,18 @@ class JobRepositoryConsistencyTest {
                     .as("%s: 已被领取则失败", which).isFalse();
             assertThat(repo.findById("j1").getLockOwner()).isEqualTo("node-A");
 
-            // 退避重试：清锁 + 计数 + 报错
-            repo.markRetry("j1", "第一次失败", base + 5000);
+            // 退避重试：清锁 + 计数 + 报错（v3.28 起带所有权围栏，判定口径三套一致）
+            assertThat(repo.deleteIfOwnedBy("j1", "node-B"))
+                    .as("%s: 非持有者的删除必须落空", which).isFalse();
+            assertThat(repo.markRetry("j1", "node-B", "错误持有者", base + 1000))
+                    .as("%s: 非持有者的重试写必须落空", which).isFalse();
+            Job untouched = repo.findById("j1");
+            assertThat(untouched.getLockOwner()).as("%s: 落空写不得改动任何字段", which).isEqualTo("node-A");
+            assertThat(untouched.getRetries()).isZero();
+            assertThat(untouched.getDueAt()).isEqualTo(base - 1);
+
+            assertThat(repo.markRetry("j1", "node-A", "第一次失败", base + 5000))
+                    .as("%s: 持有者的重试写应生效", which).isTrue();
             Job retried = repo.findById("j1");
             assertThat(retried.getState()).as("%s: 退避后回到 READY", which).isEqualTo(JobState.READY);
             assertThat(retried.getRetries()).as("%s: 重试计数 +1", which).isEqualTo(1);
@@ -104,8 +114,11 @@ class JobRepositoryConsistencyTest {
             assertThat(retried.getLockOwner()).as("%s: 退避释放锁", which).isNull();
             assertThat(retried.getLockExpiresAt()).isZero();
 
-            // 死信
-            repo.markFailed("j1", "彻底失败");
+            // 死信：markRetry 已释放锁，需重新领取取得归属
+            assertThat(repo.markFailed("j1", "node-A", "无人持有时写不进"))
+                    .as("%s: 锁已释放则死信写也应落空", which).isFalse();
+            assertThat(repo.claim("j1", "node-A", base + 5000, base + 65_000)).isTrue();
+            assertThat(repo.markFailed("j1", "node-A", "彻底失败")).isTrue();
             Job dead = repo.findById("j1");
             assertThat(dead.getState()).as("%s: 进死信", which).isEqualTo(JobState.FAILED);
             assertThat(dead.getRetries()).isEqualTo(2);
@@ -174,6 +187,44 @@ class JobRepositoryConsistencyTest {
             assertThat(repo.claim("j1", "node-B", base + 2_000, base + 62_000))
                     .as("%s: 租约过期可接管", which).isTrue();
             assertThat(repo.findById("j1").getLockOwner()).isEqualTo("node-B");
+        }
+    }
+
+    /**
+     * v3.28 所有权围栏：慢 worker 领了作业、执行超过租约被 node-B 接管后，
+     * 它「迟到的」成功/失败收尾写必须落空，绝不能改坏新持有者正在跑的行。
+     */
+    @Test
+    @DisplayName("三套：被接管后原持有者的迟到写全部落空")
+    void lateWritesAfterTakeoverAreFenced() {
+        for (String which : List.of("InMemory", "JPA", "MyBatis")) {
+            JobRepository repo = repoOf(which);
+            long base = now();
+            repo.save(new Job("j1", JobType.SERVICE_TASK, "i1", null, base - 1, base));
+
+            // node-A 领取（短租约），node-B 在租约过期后接管
+            assertThat(repo.claim("j1", "node-A", base, base + 1_000)).isTrue();
+            assertThat(repo.claim("j1", "node-B", base + 2_000, base + 62_000)).isTrue();
+
+            // node-A 干完活回来收尾 —— 归属已是 node-B，三样写都该落空
+            assertThat(repo.deleteIfOwnedBy("j1", "node-A"))
+                    .as("%s: 被接管后原持有者删除应落空", which).isFalse();
+            assertThat(repo.markRetry("j1", "node-A", "慢节点A的失败", base + 9_000))
+                    .as("%s: 被接管后原持有者重试写应落空", which).isFalse();
+            assertThat(repo.markFailed("j1", "node-A", "慢节点A的死信"))
+                    .as("%s: 被接管后原持有者死信写应落空", which).isFalse();
+
+            // 新持有者 node-B 的行原封不动：仍 READY + 归属 node-B，未被清锁/重排/转死信
+            Job after = repo.findById("j1");
+            assertThat(after).as("%s: 作业不应被迟到写删掉", which).isNotNull();
+            assertThat(after.getState()).as("%s: 状态未被迟到写篡改", which).isEqualTo(JobState.READY);
+            assertThat(after.getLockOwner()).as("%s: 归属仍是接管者", which).isEqualTo("node-B");
+            assertThat(after.getRetries()).as("%s: 重试计数未被迟到写污染", which).isZero();
+
+            // node-B 自己收尾正常生效
+            assertThat(repo.deleteIfOwnedBy("j1", "node-B"))
+                    .as("%s: 当前持有者删除应生效", which).isTrue();
+            assertThat(repo.findById("j1")).as("%s: 持有者删除后行消失", which).isNull();
         }
     }
 }

@@ -104,34 +104,45 @@ public class JpaJobRepository implements JobRepository {
     }
 
     @Override
-    public void markRetry(String jobId, String error, long nextDueAt) {
-        jpa.inTransaction(em -> {
-            em.createQuery("UPDATE WfJobEntity e SET e.state = :st, e.retries = e.retries + 1,"
-                            + " e.lastError = :err, e.lockOwner = NULL, e.lockExpiresAt = 0,"
-                            + " e.dueAt = :due, e.updateTime = :now WHERE e.id = :id")
-                    .setParameter("st", JobState.READY)
-                    .setParameter("err", error)
-                    .setParameter("due", nextDueAt)
-                    .setParameter("now", System.currentTimeMillis())
-                    .setParameter("id", jobId)
-                    .executeUpdate();
-            return null;
-        });
+    public boolean deleteIfOwnedBy(String jobId, String owner) {
+        // 所有权围栏：owner 不匹配（被接管/已释放）则 0 行，迟到完成写落空。
+        // 只比归属不比租约有效性 —— 租约过期但无人接管时，原 worker 的收尾仍合法
+        return jpa.inTransaction(em -> em.createQuery(
+                        "DELETE FROM WfJobEntity e WHERE e.id = :id AND e.lockOwner = :owner")
+                .setParameter("id", jobId)
+                .setParameter("owner", owner)
+                .executeUpdate()) > 0;
     }
 
     @Override
-    public void markFailed(String jobId, String error) {
-        jpa.inTransaction(em -> {
-            em.createQuery("UPDATE WfJobEntity e SET e.state = :st, e.retries = e.retries + 1,"
-                            + " e.lastError = :err, e.lockOwner = NULL, e.lockExpiresAt = 0,"
-                            + " e.updateTime = :now WHERE e.id = :id")
-                    .setParameter("st", JobState.FAILED)
-                    .setParameter("err", error)
-                    .setParameter("now", System.currentTimeMillis())
-                    .setParameter("id", jobId)
-                    .executeUpdate();
-            return null;
-        });
+    public boolean markRetry(String jobId, String owner, String error, long nextDueAt) {
+        return jpa.inTransaction(em -> em.createQuery(
+                        "UPDATE WfJobEntity e SET e.state = :st, e.retries = e.retries + 1,"
+                                + " e.lastError = :err, e.lockOwner = NULL, e.lockExpiresAt = 0,"
+                                + " e.dueAt = :due, e.updateTime = :now"
+                                + " WHERE e.id = :id AND e.lockOwner = :owner")
+                .setParameter("st", JobState.READY)
+                .setParameter("err", error)
+                .setParameter("due", nextDueAt)
+                .setParameter("now", System.currentTimeMillis())
+                .setParameter("id", jobId)
+                .setParameter("owner", owner)
+                .executeUpdate()) > 0;
+    }
+
+    @Override
+    public boolean markFailed(String jobId, String owner, String error) {
+        return jpa.inTransaction(em -> em.createQuery(
+                        "UPDATE WfJobEntity e SET e.state = :st, e.retries = e.retries + 1,"
+                                + " e.lastError = :err, e.lockOwner = NULL, e.lockExpiresAt = 0,"
+                                + " e.updateTime = :now"
+                                + " WHERE e.id = :id AND e.lockOwner = :owner")
+                .setParameter("st", JobState.FAILED)
+                .setParameter("err", error)
+                .setParameter("now", System.currentTimeMillis())
+                .setParameter("id", jobId)
+                .setParameter("owner", owner)
+                .executeUpdate()) > 0;
     }
 
     @Override

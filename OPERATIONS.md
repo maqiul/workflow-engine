@@ -187,6 +187,11 @@ ProcessBuilder.create("exp")
 > - 只恢复 `RUNNING` 实例 —— 挂起的实例不恢复，否则「挂起」会被恢复动作立刻超时；
 > - 多节点同时恢复安全：超时回调幂等，重查任务状态非 `PENDING` 即忽略；
 > - 关掉：`WorkflowEngineBuilder.autoRecoverTimeouts(false)`。
+>
+> **持久化替代（v3.26+）**：换 `JobExecutor` + `jobRepository(...)` 后超时作业落 `wf_job` 表，
+> 多节点靠**原子领取 + 租约**协调；v3.28 起成功/重试/死信三类完成写再加**所有权围栏**
+> （只认 `lock_owner`，执行超租约被接管后，慢节点的迟到写一律落空，不会删掉或改坏别人
+> 正在跑的行）。运维细节见 README §33。
 
 ---
 
