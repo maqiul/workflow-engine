@@ -303,6 +303,23 @@ public class JpaPersistence {
         return inStandaloneTransaction(work);
     }
 
+    /**
+     * 仓储执行入口 —— 优先复用本线程已绑定的 EntityManager，否则走事务模板。
+     *
+     * <p>收编原先在 JpaTask / JpaInstance / JpaAuditLog 三个仓储各自复制的私有
+     * {@code runInOrOpenTx}（技术债 J15）：<b>绑定 EM 与 {@link TransactionContext}
+     * 共享事务是两套机制，不能互相取代</b>——{@link #bindCurrentEm} 供并发测试等
+     * 显式绑定者使用（未绑定时 {@code save} 内重查会拿最新版本，CAS 恒成立，
+     * 乐观锁测试会假绿）；{@link #inTransaction} 负责引擎动作内的跨仓储共享。
+     */
+    public <R> R runInOrOpenTx(Function<EntityManager, R> action) {
+        EntityManager bound = currentEmOrNull();
+        if (bound != null) {
+            return action.apply(bound);
+        }
+        return inTransaction(action);
+    }
+
     /** 独立短事务：供引擎之外的手工调用（如测试清表）使用。 */
     private <T> T inStandaloneTransaction(Function<EntityManager, T> work) {
         EntityManager em = newEntityManager();

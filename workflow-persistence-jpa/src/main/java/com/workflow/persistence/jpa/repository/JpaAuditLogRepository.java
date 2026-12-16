@@ -12,7 +12,6 @@ import java.lang.reflect.Field;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -28,7 +27,7 @@ public class JpaAuditLogRepository implements AuditLogRepository {
 
     @Override
     public void save(AuditLog log) {
-        runInOrOpenTx(em -> {
+        jpa.runInOrOpenTx(em -> {
             WfAuditLogEntity entity = new WfAuditLogEntity();
             entity.setId(log.getId());
             entity.setInstanceId(log.getInstanceId());
@@ -45,7 +44,7 @@ public class JpaAuditLogRepository implements AuditLogRepository {
 
     @Override
     public List<AuditLog> findByInstanceId(String instanceId) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             List<WfAuditLogEntity> list = em.createQuery(
                     "SELECT a FROM WfAuditLogEntity a WHERE a.instanceId = :iid ORDER BY a.timestamp ASC",
                     WfAuditLogEntity.class)
@@ -57,7 +56,7 @@ public class JpaAuditLogRepository implements AuditLogRepository {
 
     @Override
     public List<AuditLog> findByTaskId(String taskId) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             List<WfAuditLogEntity> list = em.createQuery(
                     "SELECT a FROM WfAuditLogEntity a WHERE a.taskId = :tid ORDER BY a.timestamp ASC",
                     WfAuditLogEntity.class)
@@ -69,7 +68,7 @@ public class JpaAuditLogRepository implements AuditLogRepository {
 
     @Override
     public List<AuditLog> findByTimeRange(Instant from, Instant to) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             List<WfAuditLogEntity> list = em.createQuery(
                     "SELECT a FROM WfAuditLogEntity a WHERE a.timestamp >= :from AND a.timestamp <= :to ORDER BY a.timestamp ASC",
                     WfAuditLogEntity.class)
@@ -82,7 +81,7 @@ public class JpaAuditLogRepository implements AuditLogRepository {
 
     @Override
     public void clear() {
-        runInOrOpenTx(em -> {
+        jpa.runInOrOpenTx(em -> {
             em.createQuery("DELETE FROM WfAuditLogEntity").executeUpdate();
             return null;
         });
@@ -90,7 +89,7 @@ public class JpaAuditLogRepository implements AuditLogRepository {
 
     @Override
     public List<EventTypeCount> countGroupByEventTypePrefix(String prefix) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             // eventType 是枚举字段，不能直接 LIKE 字符串，需要列出匹配的枚举值
             List<AuditEventType> matchedTypes = new ArrayList<>();
             for (AuditEventType t : AuditEventType.values()) {
@@ -139,13 +138,5 @@ public class JpaAuditLogRepository implements AuditLogRepository {
             throw new RuntimeException("重建 AuditLog 失败: " + ex.getMessage(), ex);
         }
         return log;
-    }
-
-    private <R> R runInOrOpenTx(Function<EntityManager, R> action) {
-        EntityManager bound = jpa.currentEmOrNull();
-        if (bound != null) {
-            return action.apply(bound);
-        }
-        return jpa.inTransaction(action);
     }
 }

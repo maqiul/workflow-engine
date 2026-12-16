@@ -21,7 +21,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 /**
@@ -60,7 +59,7 @@ public class JpaInstanceRepository implements InstanceRepository {
      * 所以必须在调用 {@code runInOrOpenTx} 的外层捕获。
      */
     private void doSave(ProcessInstance instance) {
-        runInOrOpenTx(em -> {
+        jpa.runInOrOpenTx(em -> {
             WfInstanceEntity entity = em.find(WfInstanceEntity.class, instance.getId());
             if (entity == null) {
                 entity = new WfInstanceEntity();
@@ -138,7 +137,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     private void doSaveBatch(List<ProcessInstance> instances) {
         // 批量优化：单事务内批量插入，减少事务开销
-        runInOrOpenTx(em -> {
+        jpa.runInOrOpenTx(em -> {
             for (ProcessInstance instance : instances) {
                 WfInstanceEntity entity = em.find(WfInstanceEntity.class, instance.getId());
                 if (entity == null) {
@@ -176,7 +175,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public ProcessInstance findById(String instanceId) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             WfInstanceEntity e = em.find(WfInstanceEntity.class, instanceId);
             if (e == null) {
                 throw new IllegalArgumentException("流程实例不存在: " + instanceId);
@@ -193,7 +192,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findByProcessKey(String processKey) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.processKey = :pk ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .setParameter("pk", processKey)
@@ -204,7 +203,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findByStatus(InstanceStatus status) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.status = :st ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .setParameter("st", status)
@@ -215,7 +214,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findAll() {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .getResultList().stream()
@@ -225,7 +224,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findByProcessKeyAndVersion(String processKey, int version) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.processKey = :pk"
                                 + " AND e.processVersion = :v ORDER BY e.createTime",
                         WfInstanceEntity.class)
@@ -241,7 +240,7 @@ public class JpaInstanceRepository implements InstanceRepository {
         if (instanceIds == null || instanceIds.isEmpty()) {
             return List.of();
         }
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.id IN :ids ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .setParameter("ids", instanceIds)
@@ -252,7 +251,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findByStartedAfter(long sinceMillis) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.createTime > :since ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .setParameter("since", sinceMillis)
@@ -263,7 +262,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findByBusinessKey(String businessKey) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.businessKey = :bk ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .setParameter("bk", businessKey)
@@ -272,7 +271,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findByBusinessKeyContains(String keyword) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.businessKey LIKE :pat ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .setParameter("pat", "%" + keyword + "%")
@@ -281,7 +280,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessInstance> findByInitiator(String initiator) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT e FROM WfInstanceEntity e WHERE e.initiator = :ini ORDER BY e.createTime",
                         WfInstanceEntity.class)
                 .setParameter("ini", initiator)
@@ -295,7 +294,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public List<ProcessStatusCount> countGroupByProcessAndStatus(String tenantId) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             String jpql = "SELECT e.processKey, e.status, COUNT(e) FROM WfInstanceEntity e";
             if (tenantId != null) {
                 jpql += " WHERE e.tenantId = :tenantId";
@@ -385,7 +384,7 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     @Override
     public void delete(String instanceId) {
-        runInOrOpenTx(em -> {
+        jpa.runInOrOpenTx(em -> {
             WfInstanceEntity e = em.find(WfInstanceEntity.class, instanceId);
             if (e != null) {
                 em.createQuery("DELETE FROM WfTokenEntity t WHERE t.instanceId = :iid")
@@ -411,13 +410,4 @@ public class JpaInstanceRepository implements InstanceRepository {
 
     /** 插入行的初始版本号（与内存仓储 save 后的版本号对齐） */
     private static final long FIRST_REVISION = 1L;
-
-    /** 复用 ThreadLocal EM,否则开新事务(JpaTaskRepository 同款) */
-    private <R> R runInOrOpenTx(Function<EntityManager, R> action) {
-        EntityManager bound = jpa.currentEmOrNull();
-        if (bound != null) {
-            return action.apply(bound);
-        }
-        return jpa.inTransaction(action);
-    }
 }

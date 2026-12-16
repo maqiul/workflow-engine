@@ -23,10 +23,9 @@ import java.util.function.Function;
  * 「一个引擎动作一个事务」的语义 —— 历史写入与业务写入同生同灭，
  * 业务回滚不会留下"发生过但从没发生"的幽灵活动。
  *
- * <p>注意这里<b>不</b>复制各仓储里那份 {@code runInOrOpenTx}：它判断的
- * {@code jpa.currentEmOrNull()} 属于旧的 ThreadLocal 绑定机制，现在没人调用，
- * 恒为 null，实际生效的分支只有 {@code inTransaction} 里的事务感知逻辑。
- * 复用死代码只会让第四份副本继续流传。
+ * <p>注意这里<b>不</b>走各仓储共用的 {@link JpaPersistence#runInOrOpenTx}：它的
+ * {@code currentEmOrNull()} 分支供显式绑定 EM 的调用方（如并发测试）使用，
+ * 本仓储的写入只需 {@code inTransaction} 的事务感知共享即可。
  */
 public class JpaHistoryRepository implements HistoryRepository {
 

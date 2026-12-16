@@ -18,7 +18,6 @@ import java.lang.reflect.Field;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.function.Function;
 
 /**
  * JPA 版 TaskRepository
@@ -53,7 +52,7 @@ public class JpaTaskRepository implements TaskRepository {
      * 后到者的 UPDATE 影响 0 行 → 乐观锁异常 → 这里转成引擎认识的并发冲突。
      */
     private void doSave(TaskInstance task) {
-        runInOrOpenTx(em -> {
+        jpa.runInOrOpenTx(em -> {
             WfTaskEntity entity = em.find(WfTaskEntity.class, task.getId());
             if (entity == null) {
                 entity = new WfTaskEntity();
@@ -107,7 +106,7 @@ public class JpaTaskRepository implements TaskRepository {
 
     private void doSaveBatch(List<TaskInstance> tasks) {
         // 批量优化：单事务内批量插入，减少事务开销
-        runInOrOpenTx(em -> {
+        jpa.runInOrOpenTx(em -> {
             for (TaskInstance task : tasks) {
                 WfTaskEntity entity = em.find(WfTaskEntity.class, task.getId());
                 if (entity == null) {
@@ -128,7 +127,7 @@ public class JpaTaskRepository implements TaskRepository {
 
     @Override
     public TaskInstance findById(String taskId) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             WfTaskEntity e = em.find(WfTaskEntity.class, taskId);
             if (e == null) {
                 throw new IllegalArgumentException("任务不存在: " + taskId);
@@ -139,7 +138,7 @@ public class JpaTaskRepository implements TaskRepository {
 
     @Override
     public List<TaskInstance> findByInstanceId(String instanceId) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             List<WfTaskEntity> list = em.createQuery(
                     "SELECT t FROM WfTaskEntity t WHERE t.instanceId = :iid ORDER BY t.createTime",
                     WfTaskEntity.class)
@@ -160,7 +159,7 @@ public class JpaTaskRepository implements TaskRepository {
 
     @Override
     public List<TaskInstance> findPaged(TaskFilter filter) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             boolean pushLimit = filter.canPushDownLimit();
             List<TaskInstance> hits = selectByFilter(em, filter, pushLimit).stream()
                     .map(JpaTaskRepository::toDomain)
@@ -176,12 +175,12 @@ public class JpaTaskRepository implements TaskRepository {
     public long countByFilter(TaskFilter filter) {
         if (filter.hasCandidateCondition()) {
             // 候选人条件走的是 LIKE 粗筛，SQL 计数会把假阳性算进去，只能取回来精筛后数
-            return runInOrOpenTx(em -> selectByFilter(em, filter, false).stream()
+            return jpa.runInOrOpenTx(em -> selectByFilter(em, filter, false).stream()
                     .map(JpaTaskRepository::toDomain)
                     .filter(filter::matches)
                     .count());
         }
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             StringBuilder jpql = new StringBuilder("SELECT COUNT(t) FROM WfTaskEntity t WHERE 1=1");
             appendConditions(jpql, filter);
             Query query = em.createQuery(jpql.toString(), Long.class);
@@ -269,14 +268,14 @@ public class JpaTaskRepository implements TaskRepository {
 
     @Override
     public List<TaskInstance> findAll() {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT t FROM WfTaskEntity t ORDER BY t.createTime", WfTaskEntity.class)
                 .getResultList().stream().map(JpaTaskRepository::toDomain).toList());
     }
 
     @Override
     public List<TaskInstance> findByNodeId(String nodeId) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT t FROM WfTaskEntity t WHERE t.nodeId = :nid ORDER BY t.createTime",
                         WfTaskEntity.class)
                 .setParameter("nid", nodeId)
@@ -285,7 +284,7 @@ public class JpaTaskRepository implements TaskRepository {
 
     @Override
     public List<TaskInstance> findByStatus(TaskStatus status) {
-        return runInOrOpenTx(em -> em.createQuery(
+        return jpa.runInOrOpenTx(em -> em.createQuery(
                         "SELECT t FROM WfTaskEntity t WHERE t.status = :st ORDER BY t.createTime",
                         WfTaskEntity.class)
                 .setParameter("st", status)
@@ -329,7 +328,7 @@ public class JpaTaskRepository implements TaskRepository {
 
     @Override
     public long countPending(String tenantId) {
-        return runInOrOpenTx(em -> {
+        return jpa.runInOrOpenTx(em -> {
             String jpql = "SELECT COUNT(e) FROM WfTaskEntity e WHERE e.status = :st";
             if (tenantId != null) {
                 jpql += " AND e.tenantId = :tenantId";
@@ -341,13 +340,5 @@ public class JpaTaskRepository implements TaskRepository {
             }
             return query.getSingleResult();
         });
-    }
-
-    private <R> R runInOrOpenTx(Function<EntityManager, R> action) {
-        EntityManager bound = jpa.currentEmOrNull();
-        if (bound != null) {
-            return action.apply(bound);
-        }
-        return jpa.inTransaction(action);
     }
 }
