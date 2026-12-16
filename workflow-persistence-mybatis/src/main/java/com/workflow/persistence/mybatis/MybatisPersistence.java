@@ -355,6 +355,7 @@ public final class MybatisPersistence {
     /** 清理所有表数据(测试用) */
     public void clearTables() {
         try (Connection conn = dataSource.getConnection(); Statement st = conn.createStatement()) {
+            st.execute("DELETE FROM wf_job");
             st.execute("DELETE FROM wf_comment");
             st.execute("DELETE FROM wf_hist_task");
             st.execute("DELETE FROM wf_hist_activity");

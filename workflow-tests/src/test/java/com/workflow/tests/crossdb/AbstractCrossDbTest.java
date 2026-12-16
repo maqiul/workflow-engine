@@ -5,10 +5,15 @@ import com.workflow.definition.Candidate;
 import com.workflow.definition.ProcessDefinition;
 import com.workflow.engine.WorkflowEngine;
 import com.workflow.enums.InstanceStatus;
+import com.workflow.enums.JobState;
+import com.workflow.enums.JobType;
 import com.workflow.enums.TaskStatus;
+import com.workflow.repository.EventRepository;
 import com.workflow.repository.InstanceRepository;
+import com.workflow.repository.JobRepository;
 import com.workflow.repository.ProcessRepository;
 import com.workflow.repository.TaskRepository;
+import com.workflow.runtime.Job;
 import com.workflow.runtime.ProcessInstance;
 import com.workflow.runtime.TaskInstance;
 import org.junit.jupiter.api.Assumptions;
@@ -16,6 +21,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.DockerClientFactory;
 
+import java.time.Instant;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -26,18 +32,20 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  *
  * 子类负责:
  *  - 静态初始化持久化(JPA 或 MyBatis-Plus + 目标数据库容器)
- *  - 提供 procRepo / instRepo / taskRepo
- *  - clearTables() 清理表数据
+ *  - 提供 procRepo / instRepo / taskRepo / eventRepo / jobRepo
+ *  - clearTables() 清理表数据(须含 wf_event / wf_job,认领用例逐条互不残留)
  *  - {@code @BeforeAll} 首行调用 {@link #requireDocker()}
  *
  * 覆盖功能域:串行 / 并行网关 / 会签 / 驳回 / 转办 / 终止 / 挂起 /
- * 条件网关 / 版本管理 / 子流程 / 非候选拦截
+ * 条件网关 / 版本管理 / 子流程 / 非候选拦截 / 作业认领围栏与事件认领 SQL 真库自检
  */
 public abstract class AbstractCrossDbTest {
 
     protected static ProcessRepository procRepo;
     protected static InstanceRepository instRepo;
     protected static TaskRepository taskRepo;
+    protected static EventRepository eventRepo;
+    protected static JobRepository jobRepo;
 
     protected WorkflowEngine engine;
 
@@ -73,7 +81,7 @@ public abstract class AbstractCrossDbTest {
         engine = new WorkflowEngine(procRepo, instRepo, taskRepo);
     }
 
-    /** 由子类实现:清空 4 张表 */
+    /** 由子类实现:清空用例涉及的全部表(含 wf_event / wf_job) */
     protected abstract void clearTables();
 
     // ---------- 工具 ----------
@@ -378,5 +386,94 @@ public abstract class AbstractCrossDbTest {
         engine.completeTask(child.getTasks().get(0).getId(), "u2", true);
         assertThat(engine.getInstance(child.getId()).getStatus()).isEqualTo(InstanceStatus.COMPLETED);
         assertThat(engine.getInstance(mainId).getStatus()).isEqualTo(InstanceStatus.COMPLETED);
+    }
+
+    // ---------- 8. 作业认领/所有权围栏 SQL 真库自检 ----------
+
+    /**
+     * v3.26 条件 UPDATE 认领 + v3.28 WHERE ... AND lock_owner 围栏,
+     * 此前只在 H2 验过。MySQL 默认 REPEATABLE READ 与 H2 的 READ COMMITTED
+     * 行锁语义不同,受影响行数判定必须在真库上同样成立,否则跨节点部署会
+     * 出现「双执行/迟到写」这类 H2 测不出来的漂移。
+     */
+    @Test
+    void job_claim_and_owner_fence_sql() {
+        long base = System.currentTimeMillis();
+        jobRepo.save(new Job("j1", JobType.SERVICE_TASK, "i1", null, base - 1, base));
+
+        // 条件 UPDATE 认领互斥:先到者得
+        assertThat(jobRepo.claim("j1", "node-A", base, base + 1_000))
+                .as("首次认领应成功").isTrue();
+        assertThat(jobRepo.claim("j1", "node-B", base, base + 1_000))
+                .as("租约未过期应抢不走").isFalse();
+
+        // 非持有者的三样收尾写全部落空,且不得改动任何字段
+        assertThat(jobRepo.markRetry("j1", "node-B", "非持有者", base + 500)).isFalse();
+        assertThat(jobRepo.markFailed("j1", "node-B", "非持有者")).isFalse();
+        assertThat(jobRepo.deleteIfOwnedBy("j1", "node-B")).isFalse();
+        Job held = jobRepo.findById("j1");
+        assertThat(held.getState()).isEqualTo(JobState.READY);
+        assertThat(held.getLockOwner()).isEqualTo("node-A");
+        assertThat(held.getRetries()).isZero();
+        assertThat(held.getDueAt()).isEqualTo(base - 1);
+
+        // 持有者重试写生效:计数 +1、释放锁、重排期
+        assertThat(jobRepo.markRetry("j1", "node-A", "第一次失败", base + 5_000)).isTrue();
+        Job retried = jobRepo.findById("j1");
+        assertThat(retried.getState()).isEqualTo(JobState.READY);
+        assertThat(retried.getRetries()).isEqualTo(1);
+        assertThat(retried.getDueAt()).isEqualTo(base + 5_000);
+        assertThat(retried.getLockOwner()).isNull();
+
+        // 重新认领 -> 租约过期 -> node-B 接管
+        assertThat(jobRepo.claim("j1", "node-A", base + 5_000, base + 6_000)).isTrue();
+        assertThat(jobRepo.claim("j1", "node-B", base + 7_000, base + 67_000))
+                .as("租约过期应可接管").isTrue();
+
+        // 被接管后 node-A 的迟到写全部落空,行归 node-B 原封不动
+        assertThat(jobRepo.deleteIfOwnedBy("j1", "node-A")).isFalse();
+        assertThat(jobRepo.markRetry("j1", "node-A", "迟到写", base + 9_000)).isFalse();
+        assertThat(jobRepo.markFailed("j1", "node-A", "迟到写")).isFalse();
+        Job taken = jobRepo.findById("j1");
+        assertThat(taken.getState()).isEqualTo(JobState.READY);
+        assertThat(taken.getLockOwner()).isEqualTo("node-B");
+        assertThat(taken.getRetries()).as("迟到写不得污染重试计数").isEqualTo(1);
+
+        // node-B 收尾正常:死信写入后按实例清理
+        assertThat(jobRepo.markFailed("j1", "node-B", "彻底失败")).isTrue();
+        assertThat(jobRepo.findById("j1").getState()).isEqualTo(JobState.FAILED);
+        assertThat(jobRepo.findByState(JobState.FAILED, 10))
+                .extracting(Job::getId).containsExactly("j1");
+        assertThat(jobRepo.deleteByInstanceId("i1")).isEqualTo(1);
+    }
+
+    // ---------- 9. 事件认领(条件 DELETE 受影响行数)真库自检 ----------
+
+    /**
+     * v3.27 cancelTimer / v3.27.1 triggerMessage·Signal 的认领判据都是
+     * 「条件 DELETE 受影响行数 > 0」。DELETE 的行锁与可见性在 MySQL RR 下
+     * 与 H2 不同,必须在真库验证:一次认领恰好清空,二次认领必然为空。
+     */
+    @Test
+    void event_trigger_and_cancel_claim_sql() {
+        eventRepo.saveMessageEvent("i1", "wait1", "approval", "k1");
+        eventRepo.saveMessageEvent("i2", "wait2", "approval", "k1");
+        assertThat(eventRepo.triggerMessageEvent("approval", "k1"))
+                .as("同关联键的等待实例应一次全认领")
+                .containsExactlyInAnyOrder("i1", "i2");
+        assertThat(eventRepo.triggerMessageEvent("approval", "k1"))
+                .as("已认领的行不应再次出现").isEmpty();
+
+        eventRepo.saveSignalEvent("i3", "w1", "broadcast");
+        eventRepo.saveSignalEvent("i4", "w2", "broadcast");
+        assertThat(eventRepo.triggerSignalEvent("broadcast"))
+                .containsExactlyInAnyOrder("i3", "i4");
+        assertThat(eventRepo.triggerSignalEvent("broadcast")).isEmpty();
+
+        eventRepo.saveTimerEvent("i5", "n1", Instant.now().plusSeconds(600), true);
+        assertThat(eventRepo.cancelTimer("i5", "n1"))
+                .as("首次取消应认领成功").isTrue();
+        assertThat(eventRepo.cancelTimer("i5", "n1"))
+                .as("重复取消应落空").isFalse();
     }
 }

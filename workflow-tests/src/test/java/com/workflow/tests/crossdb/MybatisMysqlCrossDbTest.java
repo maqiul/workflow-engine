@@ -28,6 +28,8 @@ class MybatisMysqlCrossDbTest extends AbstractCrossDbTest {
         procRepo = mb.processRepo();
         instRepo = mb.instanceRepo();
         taskRepo = mb.taskRepo();
+        eventRepo = mb.eventRepo();
+        jobRepo = mb.jobRepo();
     }
 
     @AfterAll

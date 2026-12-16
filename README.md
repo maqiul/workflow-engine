@@ -274,9 +274,10 @@ WorkflowEngine engine = new WorkflowEngine(mb.processRepo(), mb.instanceRepo(), 
 
 > **跨库验证**：`workflow-tests` 里用 Testcontainers 起真实 MySQL 8.4 / PostgreSQL 16 容器，
 > 同一套核心用例在「JPA×MySQL / JPA×PostgreSQL / MyBatis×MySQL / MyBatis×PostgreSQL」
-> 四种组合下全量跑通（32 个跨库用例），证明仓储层真正与数据库无关。
+> 四种组合下全量跑通（40 个跨库用例，含作业认领/所有权围栏与事件认领条件 DELETE 的真库 SQL 自检），
+> 证明仓储层真正与数据库无关。
 >
-> ⚠️ 但主 CI 用 `-PskipCrossDb=true` 跳过这 32 个用例（拉镜像慢、环境易抖动，不该阻塞主构建），
+> ⚠️ 但主 CI 用 `-PskipCrossDb=true` 跳过这 40 个用例（拉镜像慢、环境易抖动，不该阻塞主构建），
 > 所以**它们的绿是本地一次性的，不是持续保障** —— 持续覆盖交给 nightly 任务（见 §14）。
 
 ---

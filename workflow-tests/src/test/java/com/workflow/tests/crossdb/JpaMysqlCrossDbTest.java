@@ -38,6 +38,8 @@ class JpaMysqlCrossDbTest extends AbstractCrossDbTest {
         procRepo = jpa.processRepo();
         instRepo = jpa.instanceRepo();
         taskRepo = jpa.taskRepo();
+        eventRepo = jpa.eventRepo();
+        jobRepo = jpa.jobRepo();
     }
 
     @AfterAll
@@ -51,6 +53,8 @@ class JpaMysqlCrossDbTest extends AbstractCrossDbTest {
     @Override
     protected void clearTables() {
         jpa.inTransaction(em -> {
+            em.createNativeQuery("DELETE FROM wf_job").executeUpdate();
+            em.createNativeQuery("DELETE FROM wf_event").executeUpdate();
             em.createNativeQuery("DELETE FROM wf_task").executeUpdate();
             em.createNativeQuery("DELETE FROM wf_token").executeUpdate();
             em.createNativeQuery("DELETE FROM wf_instance").executeUpdate();
