@@ -1190,11 +1190,15 @@ engine.completeTask(taskId, "u1", true); // ✅ 必须走引擎
 
 分段锁只在单 JVM 内有效。多实例部署**必须**叠加数据库乐观锁：
 
-- 表加 `REV_` 列，`update ... where REV_ = ?`，影响 0 行即冲突
+- `wf_instance` / `wf_task` 带 `revision` 列（Flyway V9），JPA `@Version` / MyBatis `update ... where revision = ?`，影响 0 行即冲突
 - 抛 `WorkflowConflictException`，引擎按 `conflictRetries` 重读最新状态后重试
-- 领域对象 `revision` 字段与仓储 CAS 开关已就位，DDL 与映射待集群阶段启用
+- **周期性的"到点副作用"不靠锁，靠各自的原子认领**（v3.27 起两条都齐了）：
+  超时作业走 `wf_job` 原子领取 + 租约（§32，v3.26.0）；边界定时器靠
+  `cancelTimer` 条件 DELETE 的影响行数定胜负 —— 多个节点同时调
+  `checkAndTriggerTimers()` 也只有一个推进，落空者静默跳过（认领与推进同事务，
+  失败回滚则定时器行复活、下轮重试）
 
-实测：JPA/H2 双线程抢同一会签任务 **15/15 正确**，说明单 JVM 下分段锁已足够；乐观锁买的是跨实例安全，不是单进程正确性。
+实测：JPA/H2 双线程抢同一会签任务 **15/15 正确**，说明单 JVM 下分段锁已足够；乐观锁与原子认领买的是跨实例安全，不是单进程正确性。
 
 ### 17.7 退回旧行为
 

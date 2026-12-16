@@ -64,10 +64,12 @@ public class InMemoryEventRepository implements EventRepository {
     }
     
     @Override
-    public void cancelTimer(String instanceId, String nodeId) {
+    public boolean cancelTimer(String instanceId, String nodeId) {
         String key = instanceId + ":" + nodeId;
-        timerEvents.remove(key);
+        boolean existed = timerEvents.remove(key) != null;
         timerTriggerTimes.remove(key);
+        // 单 JVM 内由流程树根锁串行；返回值仍表示「本调用是否消费掉了行」
+        return existed;
     }
     
     @Override

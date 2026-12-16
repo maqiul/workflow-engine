@@ -1722,8 +1722,12 @@ public class WorkflowEngine implements IWorkflowEngine {
 
     /**
      * 检查并触发到期的定时器事件
-     * 
-     * 应由外部调度器定期调用（如每分钟一次）
+     *
+     * 应由外部调度器定期调用（如每分钟一次）。
+     *
+     * <p><b>多节点安全</b>：所有节点都可以各自跑这份扫描 —— 触发前先对定时器行做
+     * 原子消费（{@link com.workflow.repository.EventRepository#cancelTimer} 的
+     * 影响行数即认领判据），同一行只会有一个节点完成推进，其余节点静默跳过。
      */
     public void checkAndTriggerTimers() {
         if (eventRepo == null) {
@@ -1766,7 +1770,16 @@ public class WorkflowEngine implements IWorkflowEngine {
                 if (waitingToken == null) {
                     return;
                 }
-                
+
+                // 跨节点原子认领：本扫描可由任意节点发起，根锁只在单 JVM 内串行 ——
+                // 先消费掉定时器行，抢到者独占触发。消费与下方变更同事务：
+                // 触发失败回滚则行复活，下一轮扫描可重试（与作业执行器同款语义）。
+                if (!eventRepo.cancelTimer(timer.instanceId(), timer.nodeId())) {
+                    log.info("[引擎] 定时器已被其它节点消费，跳过 instanceId={} nodeId={}",
+                            timer.instanceId(), timer.nodeId());
+                    return;
+                }
+
                 if (timer.interrupting()) {
                     // 中断模式：取消当前任务，推进到定时器出口
                     log.info("[引擎] 定时器触发（中断模式）instanceId={} nodeId={}", 
@@ -1802,8 +1815,6 @@ public class WorkflowEngine implements IWorkflowEngine {
                     }
                 }
                 
-                // 触发后移除该定时器事件
-                eventRepo.cancelTimer(timer.instanceId(), timer.nodeId());
                 instanceRepo.save(instance);
             });
         }

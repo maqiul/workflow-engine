@@ -102,14 +102,15 @@ public class JpaEventRepository implements EventRepository {
     }
 
     @Override
-    public void cancelTimer(String instanceId, String nodeId) {
-        jpa.inTransaction(em -> {
-            WfEventEntity entity = em.find(WfEventEntity.class, new WfEventEntity.EventKey(instanceId, nodeId));
-            if (entity != null) {
-                em.remove(entity);
-            }
-            return null;
-        });
+    public boolean cancelTimer(String instanceId, String nodeId) {
+        // 条件 bulk delete 而非 find+remove：需要真实影响行数做「原子认领」判据
+        // （remove 是延迟执行，拿不到行级冲突信息）。谓词与 MyBatis deleteByKey 一致，
+        // 按复合主键删：(instance,node) 行即该定时器节点的唯一行，无需再叠类型条件
+        return jpa.inTransaction(em -> em.createQuery(
+                        "DELETE FROM WfEventEntity e WHERE e.instanceId = :iid AND e.nodeId = :nid")
+                .setParameter("iid", instanceId)
+                .setParameter("nid", nodeId)
+                .executeUpdate()) > 0;
     }
 
     @Override

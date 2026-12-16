@@ -129,12 +129,10 @@ public class MybatisEventRepository implements EventRepository {
     }
 
     @Override
-    public void cancelTimer(String instanceId, String nodeId) {
-        mybatis.inSession(session -> {
-            WfEventMapper mapper = session.getMapper(WfEventMapper.class);
-            mapper.deleteByKey(instanceId, nodeId);
-            return null;
-        });
+    public boolean cancelTimer(String instanceId, String nodeId) {
+        // DELETE 的影响行数即认领判据：并发双删只有一侧拿到 1 行
+        return mybatis.inSession(session -> session.getMapper(WfEventMapper.class)
+                .deleteByKey(instanceId, nodeId)) > 0;
     }
 
     @Override

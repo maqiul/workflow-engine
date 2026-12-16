@@ -68,12 +68,18 @@ public interface EventRepository {
     List<TimerEvent> getExpiredTimers(Instant now);
     
     /**
-     * 取消指定的定时器事件
-     * 
+     * 取消（消费）指定的定时器事件，返回<b>本次调用是否真正删掉了行</b>。
+     *
+     * <p>返回值让「删除」兼作<b>原子认领</b>：多节点同时扫描到期定时器时，
+     * 谁拿到 {@code true} 谁独占触发权，拿到 {@code false} 的节点必须跳过 ——
+     * 否则非中断定时器会被两个节点各推进一次（根锁只在本 JVM 内串行，跨节点无效）。
+     * 调用方把本方法放在与业务变更同一事务内，失败回滚时定时器行复活、下轮可重试。
+     *
      * @param instanceId 流程实例 ID
      * @param nodeId 节点 ID
+     * @return true = 本次删除生效（认领成功）；false = 行不存在或已被他人消费
      */
-    void cancelTimer(String instanceId, String nodeId);
+    boolean cancelTimer(String instanceId, String nodeId);
     
     /**
      * 取消实例的所有事件（当流程结束或任务完成时调用）

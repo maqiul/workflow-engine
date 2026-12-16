@@ -326,6 +326,9 @@ if (!r.isAllSuccess()) {
 - 消息事件：进入节点时按 `messageName:correlationKey` 登记，Token 停在节点；`sendMessage` 用相同 key 命中后推进该实例。
 - 信号事件：可多实例同时等待，一次 `sendSignal` 全部唤醒。
 - 定时器 `interrupting=true` 取消原任务走超时分支；`false` 触发分支但原任务继续。
+- **多节点**（v3.27 起）：`checkAndTriggerTimers()` 可以让每个节点各自定时调 —— 触发前先对
+  定时器行做原子消费（`cancelTimer` 返回受影响与否），同一行只有一个节点推进成功，
+  其余静默跳过；不需要额外的分布式锁或选主。
 
 > ⚠️ `sendMessage` / `sendSignal` / `checkAndTriggerTimers` 定义在 `WorkflowEngine` 实现类上，**未进 `IWorkflowEngine` 接口**——用 `WorkflowEngine` 类型持有引擎实例才能调用（本手册 §2 的 `engine` 即 `WorkflowEngine`）。
 

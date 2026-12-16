@@ -2,7 +2,7 @@
 
 自研工作流引擎（workflow-engine）变更日志。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-项目状态：**v3.26.2**
+项目状态：**v3.27.0**
 - v3.15.0 — 进生产底盘加固（① 超时调度重启恢复 ✅ / ② REST 鉴权 ✅ / ③ 集群乐观锁 ✅ / ④ 批量迁移 ✅）
 - v3.16.0 — Flowable BPMN 导入兼容性加固（修硬失败 / 消除会签静默降级 / 未知属性不再静默丢弃）
 - v3.17.0 — 候选组组织架构支持（模型层 `groupIds` / 展开失败即抛出 / 导出往返对称 / 管理员改派通道）
@@ -16,6 +16,47 @@
 - v3.25.0 — 接入缺口补齐（监听口进接口 + 修 remove 静默失效 / onCancelled 事件 / claim·setAssignee 一等公民 / deleteInstance）
 - v3.25.1 — businessKey 启动幂等（补 v3.25.0 的语义尾巴）+ WfAuditLogEntity 显式登记（消除隐式扫描隐患）
 - v3.25.2 — 历史/意见 seq 改用数据库序列（技术债 J13，跨重启/节点单调）
+- v3.26.0 — 持久化异步作业执行器（`wf_job` 原子领取/租约/退避重试/死信；超时调度换实现零改引擎）
+- v3.26.1 — 依赖拆雷（mybatis-plus 不再抬消费方版本，G-17）+ 作业生命周期绑定实例终态
+- v3.26.2 — V15 `CLOB`→`TEXT`（MySQL 无 CLOB，炸跨库）+ 迁移脚本三库方言守卫
+- v3.27.0 — 边界定时器多节点安全（原子认领触发）+ J15 收编 + 测试探针共用
+
+---
+
+## [3.27.0] - 2026-12-16
+
+### 修复
+- **边界定时器跨节点重复触发**（Phase 7 分布式调度缺口）：`checkAndTriggerTimers()` 原实现是
+  「读到到期行 → 各自推进 → 触发后才删行」——根锁只在单 JVM 内串行，两个节点同轮扫描会
+  **各自通过全部前置校验**，非中断定时器被双推进（多出一个升级分支任务），乐观锁罩不住
+  （后提交方读到的也是新 revision，CAS 恒成立）。现改为**先原子消费定时器行、抢到者才推进**：
+  - `EventRepository.cancelTimer` 返回 `void` → **`boolean`**（影响行数 = 认领判据）
+  - 引擎侧把消费挪到所有状态变更**之前**、仍在同一事务内 —— 推进失败回滚则定时器行复活，
+    下一轮扫描重试；与 `wf_job` 作业执行器的原子领取（v3.26.0）同一套语义，扫描可由任意节点发起
+  - 三套仓储：InMemory（remove 命中与否）、JPA（`find+remove` 改条件 bulk DELETE 取真实行数——
+    `remove` 延迟执行拿不到冲突信息）、MyBatis（`deleteByKey` 影响行数）
+  - 前置校验（实例非 RUNNING / 节点失配 / 无等待 Token）保持在认领**之前**——
+    挂起实例的定时器不被消费，恢复后仍可触发（与旧行为一致）
+  - 新测试 `TimerClaimTest`：三套仓储认领语义一致（首赢/二次落空/无行落空）+
+    JPA/MyBatis 真库 8 线程并发认领**恰好一个赢家** + 非中断双扫描不重复推进回归；
+    **变异校验**：MyBatis 侧退回 find+remove → 并发用例精确报红（其余不连坐）
+
+### 破坏性变更
+- `EventRepository.cancelTimer` 返回类型 `void` → `boolean`。第三方实现须返回「本次调用是否
+  真正删掉了该行」；返回 `false` 的调用方（引擎已内置此约定）不得推进。忽略返回值的既有
+  调用代码无需改动，编译不受影响。
+
+### 内部清理（行为不变）
+- **J15 收编**：`JpaTaskRepository` / `JpaInstanceRepository` / `JpaAuditLogRepository` 三份逐字
+  相同的私有 `runInOrOpenTx` 合并为 `JpaPersistence.runInOrOpenTx`（保留 `bindCurrentEm`
+  绑定与 `TransactionContext` 共享两套机制的原语义）；顺带订正 `JpaHistoryRepository`
+  类注释里「恒为 null、死代码」的过期说法
+- **G4/D-R**：`JpaTransactionAtomicityTest` 两处内联匿名 exploding 仓储改用共享
+  `tests.support.ExplodingAuditLogRepository`，与 MyBatis 原子性用例同一探针
+
+### 测试
+- 全量 `gradlew build --rerun-tasks` 实测（新基线）：**595+ 用例 / 0 failed / 0 errors**
+  （本轮新增 `TimerClaimTest` 3 用例；上一基线 546/35 是 v3.23.0 口径，v3.25~v3.26 新增用例后未重跑）
 
 ---
 
