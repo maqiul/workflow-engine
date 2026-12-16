@@ -2,7 +2,7 @@
 
 自研工作流引擎（workflow-engine）变更日志。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-项目状态：**v3.27.0**
+项目状态：**v3.27.1**
 - v3.15.0 — 进生产底盘加固（① 超时调度重启恢复 ✅ / ② REST 鉴权 ✅ / ③ 集群乐观锁 ✅ / ④ 批量迁移 ✅）
 - v3.16.0 — Flowable BPMN 导入兼容性加固（修硬失败 / 消除会签静默降级 / 未知属性不再静默丢弃）
 - v3.17.0 — 候选组组织架构支持（模型层 `groupIds` / 展开失败即抛出 / 导出往返对称 / 管理员改派通道）
@@ -20,6 +20,26 @@
 - v3.26.1 — 依赖拆雷（mybatis-plus 不再抬消费方版本，G-17）+ 作业生命周期绑定实例终态
 - v3.26.2 — V15 `CLOB`→`TEXT`（MySQL 无 CLOB，炸跨库）+ 迁移脚本三库方言守卫
 - v3.27.0 — 边界定时器多节点安全（原子认领触发）+ J15 收编 + 测试探针共用
+- v3.27.1 — 消息/信号触发同款原子认领（`triggerMessageEvent`/`triggerSignalEvent` 返回值只含本次真正删掉的行，多节点双发不再重复上报）
+
+---
+
+## [3.27.1] - 2026-12-16
+
+### 修复
+- **消息/信号事件的触发改为原子认领**（v3.27.0 定时器修复的延伸，同一竞态家族）：
+  `triggerMessageEvent` / `triggerSignalEvent` 的 JPA/MyBatis 实现原为「SELECT 拿列表 →
+  逐行删除但**忽略影响行数**」——两个节点并发发同键消息/同信号时，双方的 SELECT 都能看到
+  同一行，于是同一实例被**重复上报给两方**（推进阶段虽有实例乐观锁兜底，但事件消费语义已破，
+  与 InMemory 版「remove 即认领、输者拿空」也不对等）。现统一为：
+  - DB 实现逐行以条件 DELETE（复合主键 `instanceId + nodeId`）**影响行数 = 1** 作为认领判据，
+    返回值只含本次调用真正删掉的行
+  - 接口签名不变（**无破坏性变更**），javadoc 明确「返回列表 = 本次认领的行」契约；
+    InMemory 本就先删先得，无需改动，三套仓储语义至此对齐
+  - `sendMessage`/`sendSignal` 引擎侧逻辑不变——拿到谁认领的列表推进谁即可
+  - 新测试 `MessageSignalClaimTest`：三套仓储顺序认领一致（首触发认领全部匹配行/二次落空）+
+    JPA/MyBatis 真库 8 线程并发触发**每行恰被认领一次** + JPA 引擎双发 `sendMessage` 只推进一次回归；
+    **变异校验**：MyBatis 侧退回「忽略影响行数」→ 并发用例精准报红（重复上报实证），其余不连坐
 
 ---
 

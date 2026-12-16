@@ -329,6 +329,8 @@ if (!r.isAllSuccess()) {
 - **多节点**（v3.27 起）：`checkAndTriggerTimers()` 可以让每个节点各自定时调 —— 触发前先对
   定时器行做原子消费（`cancelTimer` 返回受影响与否），同一行只有一个节点推进成功，
   其余静默跳过；不需要额外的分布式锁或选主。
+- **多节点发消息/信号**（v3.27.1 起）：`sendMessage` / `sendSignal` 同样可由任意节点调用 ——
+  事件行按影响行数原子认领，同一等待实例只会被一个节点唤醒并推进，重复投递静默落空。
 
 > ⚠️ `sendMessage` / `sendSignal` / `checkAndTriggerTimers` 定义在 `WorkflowEngine` 实现类上，**未进 `IWorkflowEngine` 接口**——用 `WorkflowEngine` 类型持有引擎实例才能调用（本手册 §2 的 `engine` 即 `WorkflowEngine`）。
 

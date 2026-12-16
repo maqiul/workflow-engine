@@ -25,10 +25,14 @@ public interface EventRepository {
     
     /**
      * 触发消息事件
-     * 
+     *
+     * <p>返回的列表即<b>本次调用原子认领</b>的行（与 {@link #cancelTimer} 同款语义：
+     * DB 实现逐行以 DELETE 影响行数认领，并发双触发时同一行只会被一方返回）——
+     * 调用方直接推进列表中的实例即可，无需再防其他节点重复消费。
+     *
      * @param messageName 消息名称
      * @param correlationKey 关联键
-     * @return 匹配到的实例 ID 列表（可能为空）
+     * @return 本次认领到的实例 ID 列表（可能为空；已被他人消费的行不在其中）
      */
     List<String> triggerMessageEvent(String messageName, String correlationKey);
     
@@ -43,9 +47,12 @@ public interface EventRepository {
     
     /**
      * 触发信号事件
-     * 
+     *
+     * <p>与 {@link #triggerMessageEvent} 同款原子认领语义：返回列表仅含本次真正
+     * 删掉的行，多节点并发广播同一信号时每个等待实例只会被推进一次。
+     *
      * @param signalName 信号名称
-     * @return 匹配到的实例 ID 列表（可能为空）
+     * @return 本次认领到的实例 ID 列表（可能为空）
      */
     List<String> triggerSignalEvent(String signalName);
     

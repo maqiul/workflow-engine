@@ -6,6 +6,7 @@ import com.workflow.persistence.mybatis.mapper.WfEventMapper;
 import com.workflow.repository.EventRepository;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -48,13 +49,15 @@ public class MybatisEventRepository implements EventRepository {
         return mybatis.inSession(session -> {
             WfEventMapper mapper = session.getMapper(WfEventMapper.class);
             List<WfEventEntity> list = mapper.findByMessageKey("MESSAGE", key);
-            List<String> instances = list.stream()
-                    .map(WfEventEntity::getInstanceId)
-                    .collect(Collectors.toList());
+            // 逐行条件 DELETE，影响行数即认领判据（与 cancelTimer 同款）：
+            // 忽略返回值的 find+delete 在并发双触发时会把同一行报给两方
+            List<String> claimed = new ArrayList<>();
             for (WfEventEntity e : list) {
-                mapper.deleteByKey(e.getInstanceId(), e.getNodeId());
+                if (mapper.deleteByKey(e.getInstanceId(), e.getNodeId()) > 0) {
+                    claimed.add(e.getInstanceId());
+                }
             }
-            return instances;
+            return claimed;
         });
     }
 
@@ -84,13 +87,13 @@ public class MybatisEventRepository implements EventRepository {
         return mybatis.inSession(session -> {
             WfEventMapper mapper = session.getMapper(WfEventMapper.class);
             List<WfEventEntity> list = mapper.findBySignalName("SIGNAL", signalName);
-            List<String> instances = list.stream()
-                    .map(WfEventEntity::getInstanceId)
-                    .collect(Collectors.toList());
+            List<String> claimed = new ArrayList<>();
             for (WfEventEntity e : list) {
-                mapper.deleteByKey(e.getInstanceId(), e.getNodeId());
+                if (mapper.deleteByKey(e.getInstanceId(), e.getNodeId()) > 0) {
+                    claimed.add(e.getInstanceId());
+                }
             }
-            return instances;
+            return claimed;
         });
     }
 

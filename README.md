@@ -1192,11 +1192,13 @@ engine.completeTask(taskId, "u1", true); // ✅ 必须走引擎
 
 - `wf_instance` / `wf_task` 带 `revision` 列（Flyway V9），JPA `@Version` / MyBatis `update ... where revision = ?`，影响 0 行即冲突
 - 抛 `WorkflowConflictException`，引擎按 `conflictRetries` 重读最新状态后重试
-- **周期性的"到点副作用"不靠锁，靠各自的原子认领**（v3.27 起两条都齐了）：
+- **周期性的"到点副作用"不靠锁，靠各自的原子认领**（v3.27 起三类齐了）：
   超时作业走 `wf_job` 原子领取 + 租约（§32，v3.26.0）；边界定时器靠
   `cancelTimer` 条件 DELETE 的影响行数定胜负 —— 多个节点同时调
   `checkAndTriggerTimers()` 也只有一个推进，落空者静默跳过（认领与推进同事务，
-  失败回滚则定时器行复活、下轮重试）
+  失败回滚则定时器行复活、下轮重试）；消息/信号触发（v3.27.1）同理，
+  `triggerMessageEvent` / `triggerSignalEvent` 返回值只含本次真正删掉的行，
+  多节点双发同一消息/信号时同一等待实例只被一方认领
 
 实测：JPA/H2 双线程抢同一会签任务 **15/15 正确**，说明单 JVM 下分段锁已足够；乐观锁与原子认领买的是跨实例安全，不是单进程正确性。
 
