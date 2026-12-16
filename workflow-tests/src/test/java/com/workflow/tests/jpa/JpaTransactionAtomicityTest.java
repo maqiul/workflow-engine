@@ -6,17 +6,15 @@ import com.workflow.engine.WorkflowEngineBuilder;
 import com.workflow.enums.AuditEventType;
 import com.workflow.enums.InstanceStatus;
 import com.workflow.enums.TaskStatus;
-import com.workflow.repository.AuditLogRepository;
-import com.workflow.runtime.AuditLog;
 import com.workflow.runtime.ProcessInstance;
 import com.workflow.runtime.TaskInstance;
 import com.workflow.tests.JpaEngineTestBase;
+import com.workflow.tests.support.ExplodingAuditLogRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.time.Instant;
-import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -32,28 +30,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  */
 @DisplayName("JPA 事务原子性")
 class JpaTransactionAtomicityTest extends JpaEngineTestBase {
-
-    /** 写审计日志时抛异常的装饰仓储，模拟「前几步已提交、最后一步失败」。 */
-    private AuditLogRepository explodingAudit() {
-        return new AuditLogRepository() {
-            @Override
-            public void save(AuditLog log) {
-                if (log.getEventType() == AuditEventType.TASK_COMPLETED) {
-                    throw new IllegalStateException("模拟审计库故障");
-                }
-            }
-            @Override
-            public List<AuditLog> findByInstanceId(String instanceId) { return List.of(); }
-            @Override
-            public List<AuditLog> findByTaskId(String taskId) { return List.of(); }
-            @Override
-            public List<AuditLog> findByTimeRange(Instant from, Instant to) { return List.of(); }
-            @Override
-            public void clear() { }
-            @Override
-            public List<com.workflow.repository.EventTypeCount> countGroupByEventTypePrefix(String prefix) { return List.of(); }
-        };
-    }
 
     private void registerFlow() {
         register(simple("jpa-tx")
@@ -76,9 +52,9 @@ class JpaTransactionAtomicityTest extends JpaEngineTestBase {
         String instanceId = engine.start("jpa-tx", Map.of());
         String taskId = engine.getInstance(instanceId).getTasks().get(0).getId();
 
-        // 换成审计会爆炸的引擎实例执行完成动作
+        // 换成审计会爆炸的引擎实例执行完成动作（与 MyBatis 原子性用例共用同一探针）
         WorkflowEngine explodingEngine = WorkflowEngineBuilder.builder(procRepo, instRepo, taskRepo)
-                .auditLogRepository(explodingAudit())
+                .auditLogRepository(new ExplodingAuditLogRepository(Set.of(AuditEventType.TASK_COMPLETED)))
                 .build();
 
         assertThatThrownBy(() -> explodingEngine.completeTask(taskId, "u1", true))
@@ -124,26 +100,8 @@ class JpaTransactionAtomicityTest extends JpaEngineTestBase {
                 .findFirst().orElseThrow().getId();
 
         // 让驳回的审计写入失败：任务状态、Token 消耗、新 Token 创建必须一起回滚
-        AuditLogRepository exploding = new AuditLogRepository() {
-            @Override
-            public void save(AuditLog log) {
-                if (log.getEventType() == AuditEventType.TASK_REJECTED) {
-                    throw new IllegalStateException("模拟审计库故障");
-                }
-            }
-            @Override
-            public List<AuditLog> findByInstanceId(String instanceId) { return List.of(); }
-            @Override
-            public List<AuditLog> findByTaskId(String taskId) { return List.of(); }
-            @Override
-            public List<AuditLog> findByTimeRange(Instant from, Instant to) { return List.of(); }
-            @Override
-            public void clear() { }
-            @Override
-            public List<com.workflow.repository.EventTypeCount> countGroupByEventTypePrefix(String prefix) { return List.of(); }
-        };
         WorkflowEngine explodingEngine = WorkflowEngineBuilder.builder(procRepo, instRepo, taskRepo)
-                .auditLogRepository(exploding)
+                .auditLogRepository(new ExplodingAuditLogRepository(Set.of(AuditEventType.TASK_REJECTED)))
                 .build();
 
         assertThatThrownBy(() -> explodingEngine.rejectTask(reviewTask, "u1", "资料不全"))
